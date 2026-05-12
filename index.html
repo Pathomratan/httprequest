@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Deep Dive: HTTP Request Interactive</title>
+    <style>
+        :root { --primary: #2563eb; --success: #10b981; --warning: #f59e0b; --danger: #ef4444; --bg: #0f172a; }
+        body { font-family: 'Inter', sans-serif; background: #f1f5f9; margin: 0; padding: 20px; color: #1e293b; }
+        .grid { display: grid; grid-template-columns: 1.2fr 0.8fr; gap: 20px; max-width: 1200px; margin: auto; }
+        .card { background: white; padding: 20px; border-radius: 12px; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.1); }
+        .full-width { grid-column: span 2; }
+        
+        /* Animation Zone */
+        .stage-container { height: 120px; border: 2px solid #e2e8f0; border-radius: 8px; position: relative; overflow: hidden; background: #fff; margin: 15px 0; }
+        .node { position: absolute; top: 50%; transform: translateY(-50%); text-align: center; font-weight: bold; z-index: 2; }
+        .node-client { left: 20px; }
+        .node-server { right: 20px; }
+        .packet { 
+            position: absolute; top: 45%; left: 80px; width: 50px; height: 30px; 
+            background: var(--primary); border-radius: 4px; display: none; z-index: 1;
+            box-shadow: 0 0 10px rgba(37,99,235,0.5); color: white; font-size: 10px; 
+            display: flex; align-items: center; justify-content: center; transition: all 0.5s ease;
+        }
+
+        /* Detail View */
+        .headers-view { font-family: 'Fira Code', monospace; background: #1e293b; color: #e2e8f0; padding: 15px; border-radius: 6px; font-size: 13px; min-height: 180px; white-space: pre-wrap; border-left: 4px solid var(--primary); }
+        .tech-brief { background: #f8fafc; border: 1px solid #e2e8f0; padding: 15px; border-radius: 8px; margin-top: 10px; font-size: 14px; line-height: 1.6; }
+        .step-active { color: var(--primary); font-weight: bold; border-left: 4px solid var(--primary); padding-left: 10px; margin: 10px 0; }
+        .step-idle { color: #94a3b8; margin: 10px 0; padding-left: 14px; }
+        
+        .controls { display: flex; gap: 10px; margin-top: 15px; }
+        button { background: var(--primary); color: white; border: none; padding: 10px 18px; border-radius: 6px; cursor: pointer; font-weight: 600; display: flex; align-items: center; gap: 5px; }
+        button:disabled { background: #cbd5e1; cursor: not-allowed; }
+        button.secondary { background: #64748b; }
+        .badge { background: #dbeafe; color: #1e40af; padding: 2px 8px; border-radius: 4px; font-size: 11px; text-transform: uppercase; }
+    </style>
+</head>
+<body>
+
+<div class="grid">
+    <div class="card full-width">
+        <h2 style="margin-top:0">🔍 HTTP Request Protocol:</h2>
+        <div class="stage-container">
+            <div class="node node-client">💻 CLIENT<br><small>User Browser</small></div>
+            <div id="packet" class="packet">HTTP</div>
+            <div class="node node-server">☁️ SERVER<br><small>Application Host</small></div>
+            <div style="position:absolute; top:50%; left:80px; right:80px; border-top:2px dashed #cbd5e1;"></div>
+        </div>
+        
+        <div class="controls">
+            <button id="btnPrev" class="secondary" onclick="changeStep(-1)" disabled>← Previous</button>
+            <button id="btnNext" onclick="changeStep(1)">Next Step: Start Simulation →</button>
+            <button class="secondary" onclick="resetAll()" style="margin-left: auto;">Reset</button>
+        </div>
+    </div>
+
+    <div class="card">
+        <h3>📍 Process Timeline</h3>
+        <div id="step0" class="step-active">0. Idle State</div>
+        <div id="step1" class="step-idle">1. DNS Lookup & TCP Handshake</div>
+        <div id="step2" class="step-idle">2. HTTP Request Construction</div>
+        <div id="step3" class="step-idle">3. Network Transmission</div>
+        <div id="step4" class="step-idle">4. Server Execution (Processing)</div>
+        <div id="step5" class="step-idle">5. Payload Delivery (Response)</div>
+    </div>
+
+    <div class="card">
+        <div style="display:flex; justify-content:between; align-items:center; margin-bottom:10px;">
+            <h3 style="margin:0">📦 Technical Insight</h3>
+            <span id="layerBadge" class="badge">N/A</span>
+        </div>
+        <div id="inspector" class="headers-view">// Ready to inspect network packets...</div>
+        <div id="brief" class="tech-brief">
+            กดปุ่ม <b>Next Step</b> เพื่อเริ่มวิเคราะห์กระบวนการส่งข้อมูลผ่านโปรโตคอล HTTP แบบเจาะลึก
+        </div>
+    </div>
+</div>
+
+<script>
+    let currentStep = 0;
+    const totalSteps = 5;
+
+    const config = {
+        0: {
+            title: "Idle State", badge: "N/A",
+            inspector: "// Waiting for trigger...",
+            brief: "ระบบอยู่ในสถานะรอคอย (Idle) พร้อมรับคำสั่งส่ง Request จาก Application Layer",
+            packetPos: '80px', packetShow: false
+        },
+        1: {
+            title: "Layer 4: Transport", badge: "TCP/IP",
+            inspector: "> DNS Query: api.example.com -> 142.250.199.110\n> [TCP] SYN (Sequence: 0)\n> [TCP] SYN-ACK (Ack: 1)\n> [TCP] ACK (Seq: 1)",
+            brief: "<b>TCP 3-Way Handshake:</b> ก่อนส่งข้อมูล Client ต้องสร้าง Connection ที่เชื่อถือได้ผ่าน IP Address (ได้จาก DNS) เพื่อยืนยันว่า Server พร้อมรับข้อมูล",
+            packetPos: '80px', packetShow: false
+        },
+        2: {
+            title: "Layer 7: Application", badge: "HTTP/1.1",
+            inspector: "GET /v1/user/profile HTTP/1.1\nHost: api.example.com\nAuthorization: Bearer eyJhbG...\nAccept: application/json\nConnection: keep-alive",
+            brief: "<b>Encapsulation:</b> Browser สร้าง HTTP Message ที่ประกอบด้วย Method, Path และ Headers ข้อมูลนี้จะถูกห่อหุ้มเป็น Segment เพื่อส่งต่อให้ OS จัดการ",
+            packetPos: '80px', packetShow: true
+        },
+        3: {
+            title: "Data Link & Physical", badge: "Ethernet",
+            inspector: "[BITSTREAM TRANSMISSION]\n- Frame Check Sequence: OK\n- TTL: 64\n- MTU: 1500 bytes\n- Routing through Gateway...",
+            brief: "<b>Transmission:</b> ข้อมูลถูกเปลี่ยนเป็นสัญญาณไฟฟ้า/แสง เดินทางผ่าน Router และ Gateway ต่างๆ โดยมีการระบุ MAC Address และ IP ปลายทาง",
+            packetPos: 'calc(100% - 130px)', packetShow: true
+        },
+        4: {
+            title: "Server Execution", badge: "Runtime",
+            inspector: "[SERVER LOG]\n12:00:01 - Incoming GET Request\n12:00:01 - Middleware: Auth Token Verified\n12:00:02 - DB Exec: SELECT * FROM users\n12:00:02 - Serialization: Object to JSON",
+            brief: "<b>Processing:</b> Web Server (เช่น Nginx/Apache) รับ Request ส่งต่อให้ App Runtime (เช่น Node.js/Python) ประมวลผล Logic และดึงข้อมูลจาก Database",
+            packetPos: 'calc(100% - 130px)', packetShow: true
+        },
+        5: {
+            title: "Layer 7: Response", badge: "HTTP/200",
+            inspector: "HTTP/1.1 200 OK\nContent-Type: application/json\n\n{\n  \"id\": 1,\n  \"name\": \"Gemini User\",\n  \"status\": \"online\"\n}",
+            brief: "<b>Response:</b> Server ส่งสถานะ 200 OK พร้อม Payload (JSON) กลับมา Browser จะทำการ Parse ข้อมูลและ Render หน้าจอให้ผู้ใช้",
+            packetPos: '80px', packetShow: true, isResponse: true
+        }
+    };
+
+    function changeStep(dir) {
+        currentStep += dir;
+        if (currentStep < 0) currentStep = 0;
+        if (currentStep > totalSteps) currentStep = totalSteps;
+        updateUI();
+    }
+
+    function updateUI() {
+        const data = config[currentStep];
+        
+        // Update Buttons
+        document.getElementById('btnPrev').disabled = (currentStep === 0);
+        document.getElementById('btnNext').innerText = currentStep === totalSteps ? "Finish" : `Next Step: ${config[currentStep+1].title} →`;
+        document.getElementById('btnNext').disabled = (currentStep === totalSteps);
+
+        // Update Timeline
+        for(let i=0; i<=totalSteps; i++) {
+            document.getElementById(`step${i}`).className = (i === currentStep) ? 'step-active' : 'step-idle';
+        }
+
+        // Update Inspector & Brief
+        document.getElementById('inspector').innerText = data.inspector;
+        document.getElementById('brief').innerHTML = data.brief;
+        document.getElementById('layerBadge').innerText = data.badge;
+
+        // Update Packet Animation
+        const packet = document.getElementById('packet');
+        packet.style.display = data.packetShow ? 'flex' : 'none';
+        packet.style.left = data.packetPos;
+        
+        if(data.isResponse) {
+            packet.style.background = '#10b981';
+            packet.innerText = 'JSON';
+        } else {
+            packet.style.background = '#2563eb';
+            packet.innerText = 'HTTP';
+        }
+    }
+
+    function resetAll() {
+        currentStep = 0;
+        updateUI();
+    }
+</script>
+
+</body>
+</html>
